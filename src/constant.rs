@@ -35,7 +35,7 @@ impl Constant {
             Constant::True => 1.0,
             Constant::False => 0.0,
             Constant::Tau => std::f64::consts::TAU,
-            Constant::Phi => 1.618_033_988_749_895,
+            Constant::Phi => std::f64::consts::GOLDEN_RATIO,
         }
     }
 

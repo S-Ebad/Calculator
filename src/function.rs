@@ -1,5 +1,5 @@
 use crate::errors::EvalErrorKind;
-use std::{f64, fmt};
+use std::fmt;
 use strum::EnumIter;
 
 #[derive(Debug, Clone, Copy, PartialEq, EnumIter)]
@@ -145,8 +145,8 @@ impl Function {
             F::Gcd => gcd(args[0], args[1]),
 
             F::Tan => {
-                let normalized = (args[0] / f64::consts::FRAC_PI_2).round();
-                if (args[0] - normalized * f64::consts::FRAC_PI_2).abs() < f64::EPSILON
+                let normalized = (args[0] / std::f64::consts::FRAC_PI_2).round();
+                if (args[0] - normalized * std::f64::consts::FRAC_PI_2).abs() < f64::EPSILON
                     && normalized as i64 % 2 != 0
                 {
                     return Err(EvalErrorKind::TanAsymptote(args[0]));
