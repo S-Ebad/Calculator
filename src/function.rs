@@ -184,9 +184,16 @@ impl Function {
                 }
             }
             F::Log => {
+                let x = args[0];
                 let base = if args.len() == 2 { args[1] } else { 10.0 };
 
-                args[0].log(base)
+                if base == 10.0 {
+                    x.log10()
+                } else if base == 2.0 {
+                    x.log2()
+                } else {
+                    x.log(base)
+                }
             }
 
             F::Max => args.iter().copied().reduce(f64::max).unwrap(),
