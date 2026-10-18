@@ -6,6 +6,11 @@ pub enum CalcError {
     Parser(Box<ParseError>),
     Resolver(Box<ResolverError>),
     Eval(Box<EvalError>),
+    Load(Box<LoadError>),
+
+    /// An error raised by a statement of a loaded file. Its spans index into
+    /// the file rather than the input, so it carries the file along.
+    InFile(Box<FileError>),
 }
 
 impl CalcError {
@@ -26,6 +31,11 @@ impl CalcError {
             CalcError::Lexer(e) => shift(&mut e.span),
             CalcError::Parser(e) => shift(&mut e.span),
             CalcError::Resolver(e) => shift(&mut e.span),
+            CalcError::Load(e) => shift(&mut e.span),
+
+            // already written in the file's terms, which no offset into the
+            // input applies to
+            CalcError::InFile(_) => (),
 
             // frames are innermost first, so the call made from the input is
             // the last one
@@ -45,6 +55,8 @@ impl CalcError {
             CalcError::Parser(e) => e.as_ref(),
             CalcError::Resolver(e) => e.as_ref(),
             CalcError::Eval(e) => e.as_ref(),
+            CalcError::Load(e) => e.as_ref(),
+            CalcError::InFile(e) => e.as_ref(),
         }
     }
 }
@@ -69,6 +81,10 @@ impl Diagnostic for CalcError {
     fn frames(&self) -> &[CallFrame] {
         self.inner().frames()
     }
+
+    fn file(&self) -> Option<(&str, &str)> {
+        self.inner().file()
+    }
 }
 
 impl From<LexerError> for CalcError {
@@ -92,6 +108,18 @@ impl From<ResolverError> for CalcError {
 impl From<EvalError> for CalcError {
     fn from(value: EvalError) -> Self {
         Self::Eval(Box::new(value))
+    }
+}
+
+impl From<LoadError> for CalcError {
+    fn from(value: LoadError) -> Self {
+        Self::Load(Box::new(value))
+    }
+}
+
+impl From<FileError> for CalcError {
+    fn from(value: FileError) -> Self {
+        Self::InFile(Box::new(value))
     }
 }
 
@@ -135,6 +163,12 @@ trait Diagnostic {
     /// can cross into another source, so every other stage reports none.
     fn frames(&self) -> &[CallFrame] {
         &[]
+    }
+
+    /// The file the error was raised in, as its path and its text, when it
+    /// was not the input itself. Spans and frames index into that text.
+    fn file(&self) -> Option<(&str, &str)> {
+        None
     }
 }
 
@@ -446,6 +480,127 @@ impl Diagnostic for ResolverError {
     }
 }
 
+#[derive(Debug)]
+pub enum LoadErrorKind {
+    MissingFile,
+    ExtraArgument,
+    UnclosedQuote,
+    Unreadable { path: String, reason: String },
+    AlreadyLoading(String),
+}
+
+impl LoadErrorKind {
+    pub fn message(&self) -> String {
+        match self {
+            LoadErrorKind::MissingFile => "expected a file to load".to_string(),
+            LoadErrorKind::ExtraArgument => "load takes a single file".to_string(),
+            LoadErrorKind::UnclosedQuote => "unclosed quote in file name".to_string(),
+            LoadErrorKind::Unreadable { path, reason } => {
+                format!("cannot read '{}': {}", path, reason)
+            }
+            LoadErrorKind::AlreadyLoading(path) => format!("'{}' is already being loaded", path),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct LoadError {
+    kind: LoadErrorKind,
+    span: Option<Span>,
+    note: Option<String>,
+}
+
+impl LoadError {
+    pub fn new(kind: LoadErrorKind, span: Option<Span>) -> Self {
+        Self {
+            kind,
+            span,
+            note: None,
+        }
+    }
+
+    pub fn with_note(kind: LoadErrorKind, span: Option<Span>, note: &str) -> Self {
+        Self {
+            kind,
+            span,
+            note: Some(note.to_owned()),
+        }
+    }
+
+    pub fn kind(&self) -> &LoadErrorKind {
+        &self.kind
+    }
+}
+
+impl Diagnostic for LoadError {
+    fn span(&self) -> &Option<Span> {
+        &self.span
+    }
+
+    fn message(&self) -> String {
+        self.kind.message()
+    }
+
+    fn note(&self) -> &Option<String> {
+        &self.note
+    }
+
+    fn prefix(&self) -> &'static str {
+        "Load Error"
+    }
+}
+
+/// An error from a statement of a loaded file, along with the file itself.
+#[derive(Debug)]
+pub struct FileError {
+    path: String,
+    src: String,
+    error: CalcError,
+}
+
+impl FileError {
+    pub fn new(path: String, src: String, error: CalcError) -> Self {
+        Self { path, src, error }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The error as the file's statement raised it.
+    pub fn error(&self) -> &CalcError {
+        &self.error
+    }
+}
+
+impl Diagnostic for FileError {
+    fn span(&self) -> &Option<Span> {
+        self.error.span()
+    }
+
+    fn message(&self) -> String {
+        self.error.message()
+    }
+
+    fn note(&self) -> &Option<String> {
+        self.error.note()
+    }
+
+    fn prefix(&self) -> &'static str {
+        self.error.prefix()
+    }
+
+    fn frames(&self) -> &[CallFrame] {
+        self.error.frames()
+    }
+
+    // a file that failed while loading another hands on the innermost one,
+    // since that is where the spans point
+    fn file(&self) -> Option<(&str, &str)> {
+        self.error.file().or(Some((&self.path, &self.src)))
+    }
+}
+
 fn join_args(args: &[RawExpr]) -> String {
     args.iter()
         .map(|x| x.to_string())
@@ -727,6 +882,13 @@ pub fn render_error(src: &str, err: impl Diagnostic) -> String {
     let note = err.note().as_deref();
     let frames = err.frames();
 
+    // an error from a loaded file is shown against that file, and says where
+    // in it the failure is
+    let (src, location) = match err.file() {
+        Some((path, text)) => (text, Some(locate(path, text, *err.span()))),
+        None => (src, None),
+    };
+
     // Each call is written in its caller's source: the outermost against the
     // input that was typed, every one after it against the previous callee's
     // definition. Frames arrive innermost-first, so walk them in reverse.
@@ -762,9 +924,30 @@ pub fn render_error(src: &str, err: impl Diagnostic) -> String {
         blocks.extend(tail);
     }
 
+    blocks.splice(0..0, location);
+
     if blocks.is_empty() {
         return format!("{prefix}: {message}");
     }
 
     format!("{prefix}: {message}\n{}", blocks.join("\n"))
+}
+
+/// Where a span sits in a file, as ` --> path:line:column`, both counted from
+/// one. Without a span that fits, only the path is known.
+fn locate(path: &str, src: &str, span: Option<Span>) -> String {
+    let start = span
+        .map(|span| span.start)
+        .filter(|&start| start <= src.len() && src.is_char_boundary(start));
+
+    let Some(start) = start else {
+        return format!(" --> {path}");
+    };
+
+    let before = &src[..start];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let column = src[line_start..start].chars().count() + 1;
+
+    format!(" --> {path}:{line}:{column}")
 }

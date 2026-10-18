@@ -490,18 +490,33 @@ fn trailing_comment(rest: &str) -> usize {
     }
 }
 
-/// The input with its comments taken out, for the few checks that read the
-/// text before it is lexed.
-pub fn strip_comments(src: &str) -> Cow<'_, str> {
+/// The input with its comments blanked out, for the few checks that read the
+/// text before it is lexed. Every char of a comment becomes as many spaces as
+/// it has bytes, so a position in the result is the same position in `src`.
+pub fn blank_comments(src: &str) -> Cow<'_, str> {
     if !src.contains(COMMENT) {
         return Cow::Borrowed(src);
     }
 
-    let code = src
-        .lines()
-        .map(|line| line.split(COMMENT).next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut code = String::with_capacity(src.len());
+    let mut in_comment = false;
+
+    for c in src.chars() {
+        match c {
+            '\n' => {
+                in_comment = false;
+                code.push(c);
+            }
+
+            COMMENT => in_comment = true,
+            _ if !in_comment => code.push(c),
+            _ => (),
+        }
+
+        if in_comment {
+            code.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        }
+    }
 
     Cow::Owned(code)
 }
