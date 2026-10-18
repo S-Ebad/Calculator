@@ -69,14 +69,16 @@ fn a_long_run_of_negation_is_nesting() {
     assert!(solve_is_err(&format!("{}1", "-".repeat(5_000))));
 }
 
+/// A call that is all its body does is a tail call, which takes no stack, so
+/// a runaway one is stopped by the loop limit rather than the recursion limit.
 #[test]
-fn runaway_recursion_reports_the_recursion_limit() {
+fn runaway_tail_recursion_reports_a_possible_infinite_loop() {
     let mut session = Session::new();
     session.ok("r(x) = r(x)");
 
     assert!(matches!(
         eval_kind(&session.err("r(1)")),
-        Some(EvalErrorKind::RecursionLimit)
+        Some(EvalErrorKind::TailCallLimit(_))
     ));
 }
 

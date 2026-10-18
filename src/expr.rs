@@ -30,6 +30,11 @@ fn to_bits(args: &[f64]) -> Vec<u64> {
     args.iter().map(|x| x.to_bits()).collect()
 }
 
+/// How many tail calls one call may run through before it is taken to be an
+/// infinite loop. A tail call costs no stack, so this bounds time rather than
+/// depth: about a second for an ordinary body in an unoptimised build.
+const MAX_TAIL_CALLS: usize = 500_000;
+
 /// How far into a user call, and how much native stack that has cost.
 ///
 /// `calls` bounds how deeply user functions may nest; it is the limit a
@@ -175,6 +180,144 @@ impl RawExpr {
     }
 }
 
+/// What a body comes to: a value, or the call it ends in, which is left for
+/// the caller to make so that the stack does not grow with it.
+enum Tail<'a> {
+    Value(f64),
+
+    Call {
+        func: &'a UserFunction,
+        args: Vec<f64>,
+        span: Span,
+    },
+}
+
+impl RawExpr {
+    /// Evaluate a function body as far as its tail.
+    ///
+    /// The branch a '?:' takes is the body's tail when the '?:' is, so this
+    /// walks down through them rather than recursing. A user call reached that
+    /// way is the last thing the body does, so it is handed back instead of
+    /// made. Anything else is evaluated as usual.
+    fn eval_tail<'a>(
+        &'a self,
+        scope: &Scope,
+        funcs: &'a HashMap<String, UserFunction>,
+        cache: &mut HashMap<CacheKey, f64>,
+        depth: Depth,
+    ) -> Result<Tail<'a>, EvalError> {
+        if depth.calls_exceeded() {
+            return Err(EvalError::new(
+                EvalErrorKind::RecursionLimit,
+                Some(self.span),
+            ));
+        }
+
+        let mut expr = self;
+
+        loop {
+            match expr.resolve(scope, funcs)? {
+                Node::If {
+                    condition,
+                    then,
+                    else_,
+                } => {
+                    let taken = condition.eval(scope, funcs, cache, depth)? != 0.0;
+                    expr = if taken { then } else { else_ };
+                }
+
+                Node::UserCall { func, args } => {
+                    let args = eval_args(args, scope, funcs, cache, depth)?;
+                    let span = expr.span;
+
+                    return Ok(Tail::Call { func, args, span });
+                }
+
+                _ => return expr.eval(scope, funcs, cache, depth).map(Tail::Value),
+            }
+        }
+    }
+}
+
+/// The calls one user call has run through by way of its tail.
+///
+/// Only the ends are kept, since a long loop would otherwise keep one frame
+/// per pass: the call that started it, the one now running, and the one whose
+/// body made that call, which is the source its call site is written in.
+struct TailChain<'a> {
+    first: &'a UserFunction,
+    first_span: Span,
+
+    previous: Option<&'a UserFunction>,
+
+    current: &'a UserFunction,
+    current_span: Span,
+
+    count: usize,
+}
+
+impl<'a> TailChain<'a> {
+    fn new(func: &'a UserFunction, span: Span) -> Self {
+        Self {
+            first: func,
+            first_span: span,
+            previous: None,
+            current: func,
+            current_span: span,
+            count: 0,
+        }
+    }
+
+    /// Move on to the call the current body ended in.
+    fn advance(&mut self, func: &'a UserFunction, span: Span) {
+        self.previous = Some(self.current);
+        self.current = func;
+        self.current_span = span;
+        self.count += 1;
+    }
+
+    /// The frames an error raised in the current body passes on its way out.
+    fn explain(&self, err: EvalError, scope: &Scope) -> EvalError {
+        // a name the callee could not find may be one of its caller's. that it
+        // is out of reach is the deliberate rule rather than an oversight, so
+        // the diagnostic should say which it is. every boundary checks its
+        // own, so a name bound further up is still recognised on the way out
+        let bound_by_caller = |name: &str| match self.previous {
+            Some(caller) => caller.params().iter().any(|param| param == name),
+            None => scope.has_param(name),
+        };
+
+        let err = match err.unresolved_name() {
+            Some(unresolved) if bound_by_caller(unresolved) => {
+                let note = format!(
+                    "'{}' is a parameter of a calling function; pass it as an argument",
+                    unresolved
+                );
+
+                err.or_note(note)
+            }
+
+            _ => err,
+        };
+
+        let current = self.current;
+        let err = err.push_frame(current.name(), current.src(), self.current_span);
+
+        let Some(previous) = self.previous else {
+            return err;
+        };
+
+        // the current call is written in the previous body, so when that is
+        // not the first one, what came between is all that is left out
+        let err = match self.count {
+            1 => err,
+            count => err.push_skipped(count - 1, previous.src()),
+        };
+
+        err.push_frame(self.first.name(), self.first.src(), self.first_span)
+    }
+}
+
 // the parts of a call live in functions of their own. an unoptimised build
 // gives every local of a function its own slot, so kept inline they would sit
 // in each frame of the walk rather than only while a call is being made
@@ -191,12 +334,19 @@ fn eval_args(
         .collect()
 }
 
-fn call_user(
-    func: &UserFunction,
+/// Make a user call, along with every call its body ends in.
+///
+/// A call in tail position does not go one level deeper: its arguments
+/// replace the current ones and the loop goes round again, so a function that
+/// recurses by its tail runs in constant stack. Only the first call's result
+/// is cached; every call in the chain comes to the same value, but caching
+/// each of them would hold one entry per pass.
+fn call_user<'a>(
+    func: &'a UserFunction,
     args: Vec<f64>,
     span: Span,
     scope: &Scope,
-    funcs: &HashMap<String, UserFunction>,
+    funcs: &'a HashMap<String, UserFunction>,
     cache: &mut HashMap<CacheKey, f64>,
     depth: Depth,
 ) -> Result<f64, EvalError> {
@@ -207,30 +357,37 @@ fn call_user(
         return Ok(*num);
     }
 
-    // the body's own parameters over the same globals
-    let frame = scope.frame(func.params(), &args);
+    let mut chain = TailChain::new(func, span);
+    let mut args = args;
 
-    // a name the callee could not find may be one of ours. that it is out of
-    // reach is the deliberate rule rather than an oversight, so the diagnostic
-    // should say which it is. every boundary checks its own, so a name bound
-    // further up is still recognised on the way out
-    let explain = |err: EvalError| match err.unresolved_name() {
-        Some(unresolved) if scope.has_param(unresolved) => {
-            let note = format!(
-                "'{}' is a parameter of a calling function; pass it as an argument",
-                unresolved
-            );
+    let result = loop {
+        // the body's own parameters over the same globals
+        let current = chain.current;
+        let frame = scope.frame(current.params(), &args);
 
-            err.or_note(note)
+        let (next, next_args, next_span) =
+            match current.body().eval_tail(&frame, funcs, cache, depth.call()) {
+                Ok(Tail::Value(value)) => break value,
+                Ok(Tail::Call { func, args, span }) => (func, args, span),
+                Err(err) => return Err(chain.explain(err, scope)),
+            };
+
+        // a call already answered ends the chain early
+        if let Some(value) = cache.get(&(next.name().to_owned(), to_bits(&next_args))) {
+            break *value;
         }
 
-        _ => err,
-    };
+        if chain.count >= MAX_TAIL_CALLS {
+            let kind = EvalErrorKind::TailCallLimit(MAX_TAIL_CALLS);
+            let note = "this call never reached a value".to_string();
+            let err = EvalError::with_note(kind, Some(next_span), note);
 
-    let result = func
-        .body()
-        .eval(&frame, funcs, cache, depth.call())
-        .map_err(|err| explain(err).push_frame(func.name(), func.src(), span))?;
+            return Err(chain.explain(err, scope));
+        }
+
+        chain.advance(next, next_span);
+        args = next_args;
+    };
 
     cache.insert(key, result);
 

@@ -40,7 +40,8 @@ impl CalcError {
             // frames are innermost first, so the call made from the input is
             // the last one
             CalcError::Eval(e) => match e.frames.as_deref_mut().and_then(|f| f.last_mut()) {
-                Some(outermost) => outermost.call_span = outermost.call_span.shift(by),
+                Some(CallFrame::Call { call_span, .. }) => *call_span = call_span.shift(by),
+                Some(CallFrame::Skipped { .. }) => (),
                 None => shift(&mut e.span),
             },
         }
@@ -180,10 +181,16 @@ trait Diagnostic {
 /// call is rendered against the input, and each one after it against the
 /// previous frame's `src`.
 #[derive(Debug)]
-pub struct CallFrame {
-    name: String,
-    src: String,
-    call_span: Span,
+pub enum CallFrame {
+    Call {
+        name: String,
+        src: String,
+        call_span: Span,
+    },
+
+    /// Tail calls that left no frame behind. The call after them was written
+    /// in `src`, the definition of the last one skipped.
+    Skipped { count: usize, src: String },
 }
 
 #[derive(Debug)]
@@ -616,6 +623,7 @@ pub enum EvalErrorKind {
     // EvalError travels up a recursive eval stack (see 04911b4)
     Resolution(Box<ResolverErrorKind>),
     RecursionLimit,
+    TailCallLimit(usize),
     ExpressionTooDeep,
 
     DivisionByZero { lhs: f64, rhs: f64 },
@@ -648,6 +656,9 @@ impl EvalErrorKind {
         match self {
             EvalErrorKind::Resolution(kind) => kind.message(),
             EvalErrorKind::RecursionLimit => "recursion limit has been reached".to_string(),
+            EvalErrorKind::TailCallLimit(count) => {
+                format!("possible infinite loop: gave up after {} calls", count)
+            }
             EvalErrorKind::ExpressionTooDeep => "expression is nested too deeply".to_string(),
 
             EvalErrorKind::DivisionByZero { lhs, rhs } => {
@@ -779,10 +790,24 @@ impl EvalError {
     pub fn push_frame(mut self, name: &str, src: &str, call_span: Span) -> Self {
         self.frames
             .get_or_insert_with(Default::default)
-            .push(CallFrame {
+            .push(CallFrame::Call {
                 name: name.to_owned(),
                 src: src.to_owned(),
                 call_span,
+            });
+
+        self
+    }
+
+    /// Record that `count` tail calls were made between the frame pushed
+    /// before this and the one pushed after, the last of them into the
+    /// function defined by `src`.
+    pub fn push_skipped(mut self, count: usize, src: &str) -> Self {
+        self.frames
+            .get_or_insert_with(Default::default)
+            .push(CallFrame::Skipped {
+                count,
+                src: src.to_owned(),
             });
 
         self
@@ -896,10 +921,23 @@ pub fn render_error(src: &str, err: impl Diagnostic) -> String {
     let mut blocks: Vec<String> = Vec::new();
 
     for frame in frames.iter().rev() {
-        let label = format!("in the body of '{}'", frame.name);
+        match frame {
+            CallFrame::Call {
+                name,
+                src,
+                call_span,
+            } => {
+                let label = format!("in the body of '{}'", name);
 
-        blocks.extend(underline(caller, Some(frame.call_span), &label));
-        caller = &frame.src;
+                blocks.extend(underline(caller, Some(*call_span), &label));
+                caller = src;
+            }
+
+            CallFrame::Skipped { count, src } => {
+                blocks.push(format!(" ... {count} tail call(s) ..."));
+                caller = src;
+            }
+        }
     }
 
     // the failure itself, in whichever source the innermost frame left us in.
