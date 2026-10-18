@@ -34,6 +34,14 @@ pub type CacheKey = (String, Vec<u64>);
 /// be given to anything else.
 const LOAD: &str = "load";
 
+/// Starts a name that is meant to be used only by the definitions around it,
+/// such as a helper. It works like any other name, but isn't listed.
+const PRIVATE_PREFIX: &str = "p__";
+
+fn is_private(name: &str) -> bool {
+    name.starts_with(PRIVATE_PREFIX)
+}
+
 /// What a `load` statement asked for: the file as written, and where.
 type LoadTarget<'a> = Result<(&'a str, Span), LoadError>;
 
@@ -207,16 +215,30 @@ impl Calculator {
     }
 
     /// Say what a file that has finished loading defined.
+    ///
+    /// Private names are left out of the list, but not out of what the file
+    /// replaced: a helper taken over from another file breaks whatever there
+    /// used it, which is worth knowing whoever the helper was for.
     fn report(&self, file: &Loading) {
         let shown = file.shown.display();
 
-        if file.defined.is_empty() {
-            println!("Loaded {} (nothing defined)", shown);
-            return;
-        }
+        let defined: Vec<String> = file
+            .defined
+            .iter()
+            .filter(|name| !is_private(name))
+            .map(|name| self.signature(name))
+            .collect();
 
-        let defined: Vec<String> = file.defined.iter().map(|n| self.signature(n)).collect();
-        println!("Loaded {}: {}", shown, defined.join(", "));
+        if defined.is_empty() {
+            let what = match file.defined.is_empty() {
+                true => "nothing defined",
+                false => "nothing public defined",
+            };
+
+            println!("Loaded {} ({})", shown, what);
+        } else {
+            println!("Loaded {}: {}", shown, defined.join(", "));
+        }
 
         if !file.replaced.is_empty() {
             let replaced: Vec<String> = file
@@ -229,15 +251,15 @@ impl Calculator {
         }
     }
 
-    /// Every name defined so far, grouped by where it came from: what was
-    /// typed in first, then each file. Names are sorted within a group.
+    /// Every public name defined so far, grouped by where it came from: what
+    /// was typed in first, then each file. Names are sorted within a group.
     fn definitions_by_origin(&self) -> Vec<(String, Vec<String>)> {
         let mut names: Vec<&str> = self
             .funcs
             .keys()
             .chain(self.vars.keys())
             .map(String::as_str)
-            .filter(|&name| name != "ans")
+            .filter(|&name| name != "ans" && !is_private(name))
             .collect();
 
         names.sort_unstable();
