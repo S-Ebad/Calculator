@@ -13,6 +13,7 @@ use crate::scope::Scope;
 use crate::user_function::UserFunction;
 
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,29 @@ struct Loading {
     /// as the user would name it, for messages and for resolving a relative
     /// path that it loads in turn
     shown: PathBuf,
+
+    /// the line of the statement being solved, counted from one
+    line: usize,
+
+    /// what the file has defined so far, in order
+    defined: Vec<String>,
+
+    /// the names it took over from somewhere else, and where that was
+    replaced: Vec<(String, String)>,
+}
+
+/// Where a name was defined: a line of a loaded file. A name typed in has no
+/// origin, since that is where every name starts out.
+struct Origin {
+    canonical: PathBuf,
+    shown: String,
+    line: usize,
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.shown, self.line)
+    }
 }
 
 pub struct Calculator {
@@ -48,6 +72,9 @@ pub struct Calculator {
 
     // the files being loaded, outermost first
     loading: Vec<Loading>,
+
+    // where each name that came from a file was defined
+    origins: HashMap<String, Origin>,
 }
 
 impl Calculator {
@@ -57,6 +84,7 @@ impl Calculator {
             funcs: HashMap::new(),
             cache: HashMap::new(),
             loading: Vec::new(),
+            origins: HashMap::new(),
         }
     }
 
@@ -126,6 +154,112 @@ impl Calculator {
         self.funcs.insert(function.name().to_owned(), function);
     }
 
+    /// Note where `name` is being defined, just before it is.
+    ///
+    /// Inside a file, the name is added to what that file defines, and if it
+    /// already stood for something from elsewhere, that is recorded too, since
+    /// a file quietly taking over a name is what a reader most needs to know.
+    /// Reloading a file takes over nothing: those names were its own.
+    fn record_definition(&mut self, name: &str) {
+        let Some(file) = self.loading.last_mut() else {
+            self.origins.remove(name);
+            return;
+        };
+
+        let existed = self.vars.contains_key(name) || self.funcs.contains_key(name);
+        let previous = self.origins.get(name);
+        let own = previous.is_some_and(|origin| origin.canonical == file.canonical);
+
+        if !file.defined.iter().any(|defined| defined == name) {
+            file.defined.push(name.to_owned());
+
+            if existed && !own {
+                let from = match previous {
+                    Some(origin) => format!("from {}", origin),
+                    None => "typed in".to_string(),
+                };
+
+                file.replaced.push((name.to_owned(), from));
+            }
+        }
+
+        let origin = Origin {
+            canonical: file.canonical.clone(),
+            shown: file.shown.display().to_string(),
+            line: file.line,
+        };
+
+        self.origins.insert(name.to_owned(), origin);
+    }
+
+    /// A name as it is listed: a function with its parameters, so it reads as
+    /// one, and a variable as it is.
+    fn signature(&self, name: &str) -> String {
+        match self.funcs.get(name) {
+            Some(func) => format!("{}({})", name, func.params().join(", ")),
+            None => name.to_owned(),
+        }
+    }
+
+    /// Say what a file that has finished loading defined.
+    fn report(&self, file: &Loading) {
+        let shown = file.shown.display();
+
+        if file.defined.is_empty() {
+            println!("Loaded {} (nothing defined)", shown);
+            return;
+        }
+
+        let defined: Vec<String> = file.defined.iter().map(|n| self.signature(n)).collect();
+        println!("Loaded {}: {}", shown, defined.join(", "));
+
+        if !file.replaced.is_empty() {
+            let replaced: Vec<String> = file
+                .replaced
+                .iter()
+                .map(|(name, from)| format!("{} ({})", self.signature(name), from))
+                .collect();
+
+            println!("  replaced: {}", replaced.join(", "));
+        }
+    }
+
+    /// Every name defined so far, grouped by where it came from: what was
+    /// typed in first, then each file. Names are sorted within a group.
+    fn definitions_by_origin(&self) -> Vec<(String, Vec<String>)> {
+        let mut names: Vec<&str> = self
+            .funcs
+            .keys()
+            .chain(self.vars.keys())
+            .map(String::as_str)
+            .filter(|&name| name != "ans")
+            .collect();
+
+        names.sort_unstable();
+
+        let mut groups: Vec<(Option<&str>, Vec<String>)> = Vec::new();
+
+        for name in names {
+            let origin = self.origins.get(name).map(|origin| origin.shown.as_str());
+
+            match groups.iter_mut().find(|(group, _)| *group == origin) {
+                Some((_, members)) => members.push(self.signature(name)),
+                None => groups.push((origin, vec![self.signature(name)])),
+            }
+        }
+
+        // typed in sorts first, as None comes before any file
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
+
+        groups
+            .into_iter()
+            .map(|(origin, members)| match origin {
+                Some(path) => (format!("From {}", path), members),
+                None => ("Typed in".to_string(), members),
+            })
+            .collect()
+    }
+
     fn help(&self, name: &str) {
         if name.is_empty() {
             let glob_funcs: Vec<String> = Function::iter()
@@ -136,16 +270,17 @@ impl Calculator {
                 .map(|c| c.to_string().to_lowercase())
                 .collect();
 
-            let user_funcs: Vec<&str> = self.funcs.keys().map(|k| k.as_str()).collect();
-
             println!("Available functions: {}", glob_funcs.join(", "));
             println!("Available constants: {}", glob_const.join(", "));
 
-            if !user_funcs.is_empty() {
-                println!(
-                    "Available user-defined functions: {}",
-                    user_funcs.join(", ")
-                );
+            let groups = self.definitions_by_origin();
+
+            if !groups.is_empty() {
+                println!("\nYour definitions:");
+            }
+
+            for (origin, members) in groups {
+                println!("  {}: {}", origin, members.join(", "));
             }
 
             println!("\nType 'help <name>' for further details.");
@@ -157,20 +292,27 @@ impl Calculator {
             "load <file> runs the statements in a file, as if they had been typed in.\n\
              A relative path inside a loaded file starts from that file's directory.\n\
              Quote a path that has spaces in it: load \"my file.math\""
+                .to_string()
         } else if let Some(func) = Function::from(name) {
-            func.help()
+            func.help().to_string()
         } else if let Some(user_func) = self.funcs.get(name) {
-            &user_func.help()
+            user_func.help()
+        } else if let Some(value) = self.vars.get(name) {
+            format!("{} is a variable, currently {}.", name, value)
         } else if let Some(constant) = Constant::from(name) {
-            constant.help()
+            constant.help().to_string()
         } else {
-            &format!(
+            format!(
                 "No help found for '{}'. Type 'help' to see available functions and constants.",
                 name
             )
         };
 
         println!("{}", help_str);
+
+        if let Some(origin) = self.origins.get(name) {
+            println!("\nDefined in {}.", origin);
+        }
     }
 
     /// What a line is asking for help with, if it is asking at all.
@@ -306,15 +448,20 @@ impl Calculator {
         self.loading.push(Loading {
             canonical,
             shown: shown.clone(),
+            line: 1,
+            defined: Vec::new(),
+            replaced: Vec::new(),
         });
 
         let result = self.solve_statements(&src);
-        self.loading.pop();
+        let file = self.loading.pop().expect("the file pushed above");
 
         if let Err(error) = result {
             let path = shown.display().to_string();
             return Err(FileError::new(path, src, error).into());
         }
+
+        self.report(&file);
 
         Ok(None)
     }
@@ -366,6 +513,15 @@ impl Calculator {
                 continue;
             }
 
+            // inside a file, a definition remembers the line it starts on,
+            // past any blank lines and comments that come before it
+            if let Some(file) = self.loading.last_mut() {
+                let code = lexer::blank_comments(piece.text);
+                let start = piece.offset + (code.len() - code.trim_start().len());
+
+                file.line = buf[..start].matches('\n').count() + 1;
+            }
+
             // each statement is solved against its own text, so a function
             // keeps only its own definition rather than the whole input, and
             // the error is moved back to where it sits in the input
@@ -408,6 +564,7 @@ impl Calculator {
                 Self::check_not_reserved(user_function.name(), head)?;
                 self.check_not_a_variable(user_function.name(), head)?;
                 user_function.body().check_builtin_calls()?;
+                self.record_definition(user_function.name());
                 self.set_user_function(user_function);
 
                 return Ok(None);
@@ -425,6 +582,7 @@ impl Calculator {
                     &mut self.cache,
                     Depth::new(),
                 )?;
+                self.record_definition(&name);
                 self.set_variable(&name, ans);
 
                 ans
