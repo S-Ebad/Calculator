@@ -98,8 +98,11 @@ per call for a failure raised inside a function body.
 
 ### limits
 The shapes that used to exhaust the native stack: a long flat chain, deep
-parentheses, a deep body at depth, long runs of `+` and `-`, and runaway
-recursion. A regression here does not fail an assertion, it aborts the test
+parentheses, a deep body at depth, long runs of `+` and `-`, and deep
+recursion that is not in tail position, which has to reach the recursion
+limit. Also a runaway recursion in tail position, which takes no stack and has
+to reach the loop limit instead, and a caller on a small stack getting the same
+limits. A regression here does not fail an assertion, it aborts the test
 runner, which is the only way to catch what these guard against.
 
 ### repl
