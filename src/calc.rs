@@ -358,8 +358,12 @@ impl Calculator {
         rest.starts_with(char::is_whitespace).then(|| rest.trim())
     }
 
+    /// A name is letters and underscores, apart from the built-ins the lexer
+    /// makes an exception for, such as 'atan2'.
     fn is_valid_help_name(s: &str) -> bool {
-        s.is_empty() || s.chars().all(|c| c.is_alphabetic() || c == '_')
+        s.is_empty()
+            || s.chars().all(|c| c.is_alphabetic() || c == '_')
+            || Function::from(s).is_some()
     }
 
     /// The file a statement is asking to load, if it is a load at all.
