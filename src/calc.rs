@@ -17,7 +17,12 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const PRECISION: f64 = 1e10;
+/// The most decimals an answer is shown to.
+const MAX_DECIMALS: i32 = 10;
+
+/// The digits of an answer that are kept, counted from its first. A double
+/// holds just under 16, so this is as many as are always right.
+const SIGNIFICANT_DIGITS: i32 = 15;
 
 /// The stack every line is solved on, which the limits in `Depth` are
 /// measured against.
@@ -600,7 +605,7 @@ impl Calculator {
             }
         };
 
-        let ans = (ans * PRECISION).round() / PRECISION;
+        let ans = trim_noise(ans);
         self.set_variable("ans", ans);
 
         Ok(Some(ans))
@@ -608,6 +613,32 @@ impl Calculator {
 }
 
 /// Why a file could not be read, in the words of the message it goes into.
+/// An answer with the noise of floating point trimmed off, so 0.1 + 0.2 comes
+/// to 0.3 rather than 0.30000000000000004.
+///
+/// It keeps `SIGNIFICANT_DIGITS` of the answer and no more than `MAX_DECIMALS`
+/// of them after the point. Counting from the first digit rather than the
+/// point is what keeps the rounding from adding error of its own: a fixed ten
+/// decimals would scale 8944394323791464 past what a double holds exactly and
+/// round it to 8944394323791463. A whole number that already uses every digit
+/// it is kept to is left as it is.
+fn trim_noise(ans: f64) -> f64 {
+    if ans == 0.0 || !ans.is_finite() {
+        return ans;
+    }
+
+    let magnitude = ans.abs().log10().floor() as i32;
+    let decimals = (SIGNIFICANT_DIGITS - 1 - magnitude).min(MAX_DECIMALS);
+
+    if decimals < 0 {
+        return ans;
+    }
+
+    let scale = 10f64.powi(decimals);
+
+    (ans * scale).round() / scale
+}
+
 fn describe_io_error(err: &io::Error) -> String {
     match err.kind() {
         io::ErrorKind::NotFound => "no such file".to_string(),
