@@ -1,0 +1,8 @@
+p__choose(n, k, i, acc) = i >= k ? acc : p__choose(n, k, i + 1, acc * (n - i) / (i + 1));
+choose(n, k) = k < 0 ? 0 : k > n ? 0 : round(p__choose(n, min(k, n - k), 0, 1)); # ways to pick k of n, order ignored
+
+p__perm(n, k, acc) = k <= 0 ? acc : p__perm(n - 1, k - 1, acc * n);
+perm(n, k) = k < 0 ? 0 : k > n ? 0 : p__perm(n, k, 1); # ways to arrange k of n, order matters
+
+p__fib(n, a, b) = n <= 0 ? a : p__fib(n - 1, b, a + b);
+fib(n) = p__fib(n, 0, 1); # nth Fibonacci, fib(0) = 0, exact up to fib(78)

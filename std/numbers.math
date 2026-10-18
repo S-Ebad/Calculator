@@ -1,0 +1,15 @@
+mod(a, b) = ((a % b) + b) % b; # remainder with the sign of b, so mod(-7, 3) = 2 (unlike %)
+
+isEven(x) = mod(x, 2) == 0;
+isOdd(x) = mod(x, 2) == 1;
+
+frac(x) = x - trunc(x); # fractional part, keeps sign: frac(-2.75) = -0.75
+
+roundTo(x, n) = round(x * 10^n) / 10^n; # round to n decimals; negative n rounds left of the point
+
+snap(x, step) = step == 0 ? x : round(x / step) * step; # round to nearest multiple of step
+
+digits(x) = abs(x) < 1 ? 1 : floor(log(abs(x))) + 1; # digits in the integer part, ignores sign
+
+p__digitSum(x, acc) = x == 0 ? acc : p__digitSum(floor(x / 10), acc + x % 10);
+digitSum(x) = p__digitSum(floor(abs(x)), 0); # sum of integer-part digits, ignores sign

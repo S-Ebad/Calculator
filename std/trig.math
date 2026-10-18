@@ -1,0 +1,12 @@
+sec(x) = 1 / cos(x);
+csc(x) = 1 / sin(x);
+cot(x) = cos(x) / sin(x);
+
+p__asinh(x) = x < 1 ? ln(x + sqrt(x^2 + 1)) : ln(x) + ln(1 + sqrt(1 + 1 / x^2)); # factored past 1 so x^2 can't overflow
+asinh(x) = x < 0 ? -p__asinh(-x) : p__asinh(x);
+acosh(x) = ln(x) + ln(1 + sqrt(1 - 1 / x^2)); # x >= 1, else an error; factored so x^2 can't overflow
+atanh(x) = 0.5 * ln((1 + x) / (1 - x)); # -1 < x < 1, else an error
+
+sind(x) = x % 180 == 0 ? 0 : sin(rad(x)); # degrees, exactly 0 at multiples of 180
+cosd(x) = (x - 90) % 180 == 0 ? 0 : cos(rad(x)); # degrees, exactly 0 at 90 + multiples of 180
+tand(x) = sind(x) / cosd(x); # degrees, an error at 90 + multiples of 180

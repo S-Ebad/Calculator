@@ -1,0 +1,14 @@
+p__isPrime(x, d) = d * d > x ? 1 : x % d == 0 ? 0 : x % (d + 2) == 0 ? 0 : p__isPrime(x, d + 6);
+isPrime(x) = x < 2 ? 0 : x != floor(x) ? 0 : x < 4 ? 1 : x % 2 == 0 ? 0 : x % 3 == 0 ? 0 : p__isPrime(x, 5); # up to about 8e12; past that it runs into the loop limit
+
+p__nthPrime(n, c) = isPrime(c) ? (n <= 1 ? c : p__nthPrime(n - 1, c + 2)) : p__nthPrime(n, c + 2);
+nthPrime(n) = n < 1 ? 0 : n == 1 ? 2 : p__nthPrime(n - 1, 3); # 1-indexed: nthPrime(1) = 2
+
+p__nextPrime(c) = isPrime(c) ? c : p__nextPrime(c + 1);
+nextPrime(x) = x < 2 ? 2 : p__nextPrime(floor(x) + 1); # smallest prime strictly greater than x
+
+p__prevPrime(c) = isPrime(c) ? c : p__prevPrime(c - 1);
+prevPrime(x) = x <= 2 ? 0 : p__prevPrime(ceil(x) - 1); # largest prime strictly less than x, 0 if none
+
+p__totient(n, k, acc) = k > n ? acc : p__totient(n, k + 1, gcd(k, n) == 1 ? acc + 1 : acc);
+totient(n) = n < 1 ? 0 : p__totient(n, 1, 0); # count of 1..n coprime with n

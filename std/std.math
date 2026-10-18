@@ -1,0 +1,7 @@
+load numbers.math;
+load combinatorics.math;
+load primes.math;
+load interp.math;
+load logic.math;
+load trig.math;
+load everyday.math;

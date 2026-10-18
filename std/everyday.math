@@ -1,0 +1,9 @@
+percent(x, p) = x * p / 100; # p percent of x
+pctChange(a, b) = a == 0 ? 0 : (b - a) / abs(a) * 100; # percent change from a to b, 0 if a == 0
+
+p__hypot(m, x, y) = m == 0 ? 0 : m * sqrt((x / m)^2 + (y / m)^2);
+hypot(x, y) = p__hypot(max(abs(x), abs(y)), x, y); # sqrt(x^2 + y^2), scaled so the squares can't overflow
+dist(ax, ay, bx, by) = hypot(bx - ax, by - ay); # distance between points (ax, ay) and (bx, by)
+
+cToF(x) = x * 9 / 5 + 32;
+fToC(x) = (x - 32) * 5 / 9;

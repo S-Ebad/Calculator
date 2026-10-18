@@ -1,0 +1,7 @@
+not(x) = x ? 0 : 1; # nonzero is true; all logic functions return 1 or 0
+
+and(a, b) = a ? (b ? 1 : 0) : 0;
+
+or(a, b) = a ? 1 : b ? 1 : 0;
+
+xor(a, b) = a ? not(b) : b ? 1 : 0;

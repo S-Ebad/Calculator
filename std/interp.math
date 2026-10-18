@@ -1,0 +1,7 @@
+lerp(a, b, t) = a + (b - a) * t; # t = 0 gives a, t = 1 gives b
+
+invlerp(a, b, x) = a == b ? 0 : (x - a) / (b - a); # where x sits between a and b as 0..1, 0 if a == b
+
+remap(x, a, b, c, d) = lerp(c, d, invlerp(a, b, x)); # map x from range a..b to range c..d
+
+inRange(x, a, b) = x < min(a, b) ? 0 : x > max(a, b) ? 0 : 1; # inclusive, bounds in either order
